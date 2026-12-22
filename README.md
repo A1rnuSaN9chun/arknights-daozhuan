@@ -2,7 +2,7 @@
 
 一个用于《明日方舟》卫戍协议的 Windows 桌面工具。通过截图识别商店卡片、三连奖励和整备区状态，按你启用的规则模拟鼠标操作。默认只识别，自动点击需要手动开启。
 
-[下载 Windows 公开版](https://github.com/A1rnuSaN9chun/arknights-daozhuan/releases/latest) · [开发文档](docs/DEVELOPMENT.md) · [对比 2.0 和 2.1](https://github.com/A1rnuSaN9chun/arknights-daozhuan/compare/v2.0.0...v2.1.0)
+[下载 Windows 公开版](https://github.com/A1rnuSaN9chun/arknights-daozhuan/releases/latest) · [开发文档](docs/DEVELOPMENT.md) · [对比 2.1 和 2.2](https://github.com/A1rnuSaN9chun/arknights-daozhuan/compare/v2.1.0...v2.2.0)
 
 ## 抛砖引玉 · 灵感来源
 
