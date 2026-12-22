@@ -4,6 +4,7 @@ import tkinter as tk
 from tkinter import ttk,messagebox,filedialog,simpledialog
 from PIL import Image,ImageTk
 from contextlib import suppress
+from panels import Rules,Dashboard,MODES
 
 ROOT=Path(sys.executable if getattr(sys,'frozen',False) else __file__).resolve().parent
 PACK=Path(__file__).with_name('personal')
@@ -11,7 +12,7 @@ PROFILE=PACK/'profile.json'
 OFFLINE=PROFILE.is_file()
 PERSONAL=json.loads(PROFILE.read_text(encoding='utf8')) if OFFLINE else {}
 EMBEDDED={f for _,f,_ in PERSONAL.get('items',[])}
-DATA=(Path(os.environ.get('LOCALAPPDATA') or Path.home()/'AppData'/'Local')/'卫戍倒转助手'/'离线版2.2') if OFFLINE else ROOT/'设置'
+DATA=(Path(os.environ.get('LOCALAPPDATA') or Path.home()/'AppData'/'Local')/'卫戍倒转助手'/'离线版3.0') if OFFLINE else ROOT/'设置'
 TRACE=DATA/'最近运行.txt'
 HISTORY=DATA/'本局六星.json'
 CONF=DATA/'配置.json'
@@ -23,7 +24,7 @@ MUTED='#586f80'
 WHITE='#ffffff'
 HOT={**{chr(k):k for k in range(65,91)},**{'F'+str(n):111+n for n in range(1,13)},'Space':32}
 BASE=dict(title='明日方舟',point=None,area=None,size=None,items=[],builtin=True,start='E',stop='Space',
-          disabled=[],gold_rule=True,refill=False,make_room=False,protected_slots=[1,2,3],
+          disabled=[],rules={},fast=False,pause_key='F9',gold_rule=True,refill=False,make_room=False,protected_slots=[1,2,3],
           interval=150,scan=80,double=65,cool=301,threshold=85,dx=0,dy=0,count=100,seconds=60)
 
 def label(p,s,sz=10,color=NAVY,bold=False,**opts):
@@ -50,7 +51,7 @@ class Viewer(tk.Toplevel):
         w,h=shot.shape[1],shot.shape[0]
         self.r=min(1, self.winfo_screenwidth()*.88/w,(self.winfo_screenheight()*.83-80)/h,1450/w)
         W,H=round(w*self.r),round(h*self.r)
-        notes={'point':'单击黄色「刷新」按钮中间','area':'拖框选中底部一整排可购买的卡片，不含刷新按钮',
+        notes={'item':'框选商店道具的独特图案，避开价格和边框。命中后暂停等待手买。','point':'单击黄色「刷新」按钮中间','area':'拖框选中底部一整排可购买的卡片，不含刷新按钮',
                'card':'拖框截一张卡的头像和特征，避开价格、边框和鼠标高亮','preview':'预览图仅用于核对，不会点击'}
         self.tip=label(self,notes[kind]+'    ·    Esc 取消',11,WHITE,True)
         self.tip.pack(pady=10)
@@ -60,15 +61,24 @@ class Viewer(tk.Toplevel):
         self.cv.create_image(0,0,anchor='nw',image=self.image)
         if kind=='preview':
             e=app.engine()
+            e.read_levels(None,shot)
             ok=yellow(cut(shot,e.button))
             self.box(e.area,'#00e4ff')
             self.box(e.button,'#ffdb49' if ok else '#ff6437')
             gold=read_gold(cut(shot,e.wallet)) if e.wallet else None
             if e.wallet:self.box(e.wallet,'#fdabff')
+            normalized=cv.resize(shot,(shop.W,shop.H),interpolation=cv.INTER_AREA)
+            app.live.update(levels=e.levels,board=shop.bench_status(normalized,e.cfg['protected_slots']),gold=gold)
             try:
-                score,name,rect,pt=e.find(cut(shot,e.area),gold)
+                watch=e.pause_match(cut(shot,e.area))
+                if watch:
+                    name,score,local=watch
+                    x,y,w0,h0=[round(v/e.scale) for v in local]
+                    rect=(x+e.area[0],y+e.area[1],w0,h0)
+                    pt=(rect[0]+w0//2,rect[1]+h0//2)
+                    e.scores={name:score}
+                else:score,name,rect,pt=e.find(cut(shot,e.area),gold)
                 app.display_scores(e.scores)
-                normalized=cv.resize(shot,(shop.W,shop.H),interpolation=cv.INTER_AREA)
                 def mark(cx,cy,w,h,color):
                     self.box(centered((round(cx*shot.shape[1]/shop.W),round(cy*shot.shape[0]/shop.H)),
                         round(w*shot.shape[1]/shop.W),round(h*shot.shape[0]/shop.H)),color)
@@ -79,7 +89,7 @@ class Viewer(tk.Toplevel):
                     x=shop.SLOTS[pos-1]
                     mark(x,453,72,92,'#53f1ff')
                     self.cv.create_text(x*W/shop.W,395*H/shop.H,text=f'{pos} 格保护',fill='#53f1ff',font=('Microsoft YaHei UI',10,'bold'))
-                for index,hero in shop.idle_elites(normalized,{n for n,t in e.targets},shop.ranks(normalized)).items():
+                for index,hero in shop.idle_elites(normalized,e.elite_names(),shop.ranks(normalized)).items():
                     if index+1 in e.cfg['protected_slots'] or not e.cfg.get('sell_elite'):continue
                     mark(shop.SLOTS[index],458,63,82,'#ffa86e')
                     self.cv.create_text(shop.SLOTS[index]*W/shop.W,405*H/shop.H,
@@ -87,9 +97,12 @@ class Viewer(tk.Toplevel):
                 if 5 not in e.cfg['protected_slots'] and e.cfg.get('reward') and e.cfg.get('recover_red') and shop.red_reward(normalized,shop.SLOTS[4]):
                     mark(shop.SLOTS[4],458,61,76,'#fa5d7d')
                 hit=score>=e.limit
-                self.box(rect,'#4aff91' if hit else '#ff955c')
-                self.box(centered(pt,10,10),'white')
-                prefix='余额限制关闭' if not e.wallet else f'{gold} 金 · '+('仅限三人' if gold<=5 else '全部已启用')
+                if rect:
+                    self.box(rect,'#4aff91' if hit else '#ff955c')
+                    self.box(centered(pt,10,10),'white')
+                prefix='余额限制关闭' if not e.wallet else f'{gold} 金 · '+('仅限三人' if gold is not None and gold<=5 and e.cfg['gold_rule'] else '按策略筛选')
+                if watch:prefix='遇到暂停'
+                if not rect:name='未命中追卡';score=0
                 self.tip.config(text=f'{prefix}   /   刷新{"正常" if ok else "未确认"}   /   {name}  {score:.3f}   /   {"命中" if hit else "未命中"}')
             except Stop as err:self.tip.config(text=str(err))
             button(self,'关闭预览',self.destroy).pack(pady=8)
@@ -117,10 +130,11 @@ class Viewer(tk.Toplevel):
         if self.kind!='point' and min(rect[2:])<16:
             self.tip.config(text='框选太小，请重新拖动')
             return
-        if self.kind=='card':
-            name=simpledialog.askstring('模板名称','给这张卡起个名字',initialvalue=f'干员{len(self.app.cfg["items"])+1}',parent=self)
+        if self.kind in ('card','item'):
+            name=simpledialog.askstring('模板名称','给这张卡起个名字',initialvalue=('道具' if self.kind=='item' else '干员')+str(len(self.app.cfg['items'])+1),parent=self)
             if not name:return
-            self.app.add(cut(self.shot,rect),name,w)
+            try:self.app.add(cut(self.shot,rect),name,w,item=self.kind=='item')
+            except ValueError as exc:self.tip.config(text=str(exc));return
         else:
             self.app.cfg[self.kind]=[x1,y1] if self.kind=='point' else rect
         self.app.sync()
@@ -129,17 +143,24 @@ class Viewer(tk.Toplevel):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title('卫戍倒转助手 2.2 · 个人离线版' if OFFLINE else '卫戍倒转助手 2.2')
+        self.title('卫戍倒转助手 3.0 · 个人离线版' if OFFLINE else '卫戍倒转助手 3.0')
         dpi=self.winfo_fpixels('1i')
         if self.winfo_screenheight()<925:
             self.tk.call('tk','scaling',min(dpi/72,1.30))
         self.configure(bg=BG)
         self.resizable(False,False)
-        self.cfg=dict(BASE,items=[])
+        self.cfg=dict(BASE,items=[],rules={})
         if OFFLINE:self.cfg.update(json.loads(PROFILE.read_text(encoding='utf8')))
         if CONF.exists():
             with suppress(Exception):
                 self.cfg.update(json.loads(CONF.read_text(encoding='utf8')))
+        self.hotkeys=list(HOT)
+        if self.cfg['pause_key'] in (self.cfg['start'],self.cfg['stop']):
+            self.cfg['pause_key']=next(k for k in ('F9','F10','F11') if k not in (self.cfg['start'],self.cfg['stop']))
+        self.dashboard=None
+        self.paused=False
+        self.logs=[]
+        self.live={}
         self.after_start=None
         self.job=None
         self.bus=queue.Queue()
@@ -230,6 +251,8 @@ class App(tk.Tk):
         cb=tk.Checkbutton(r,text='允许自动刷新和双击购买',variable=self.auto,bg=BG,fg=NAVY,activebackground=BG,command=self.mode)
         cb.pack(side='left')
         self.controls.append(cb)
+        self.btn(r,'策略设置',self.strategy)
+        button(r,'悬浮窗',self.compact).pack(side='left',padx=3)
         self.btn(r,'识别预览',lambda:self.snap('preview'),side='right')
         r=row(body)
         self.launch=button(r,'启动只识别',self.start,True)
@@ -248,6 +271,23 @@ class App(tk.Tk):
 
     def say(self,s):
         self.status.config(text=str(s)[:46])
+        if self.dashboard:self.dashboard.render()
+    def strategy(self):
+        if not self.job and not self.pending:Rules(self)
+    def compact(self):
+        if self.dashboard:return
+        self.dashboard=Dashboard(self)
+        self.withdraw()
+    def append_log(self,s):
+        entry=time.strftime('%H:%M:%S  ')+str(s)
+        self.logs=(self.logs+[entry])[-200:]
+        if self.dashboard:self.dashboard.append(entry)
+    def pause_resume(self):
+        if self.job:
+            self.paused=True
+            self.stopper.set()
+            self.say('正在暂停，等待鼠标释放')
+        elif not self.pending:self.start()
     def restart_admin(self):
         if self.job or self.pending:return
         if not messagebox.askyesno('管理员重启','仅当普通权限无法移动鼠标时使用。将保存设置，申请 Windows 管理员权限并重新打开助手。重启后仍为只识别模式。',parent=self):return
@@ -329,7 +369,7 @@ class App(tk.Tk):
         top=self.cards.yview()[0]
         for i,(name,key,_,_) in enumerate(self.entries()):
             if key in self.cfg['disabled']:continue
-            status=f"{scores[name]*100:.1f}%" if name in scores else "余额限制"
+            status=f"{scores[name]*100:.1f}%" if name in scores else "按策略跳过"
             line='  启用    '+name+'    '+status
             if self.cards.get(i)!=line:
                 self.cards.delete(i)
@@ -364,7 +404,9 @@ class App(tk.Tk):
         for name,key,_,_ in self.entries():
             off=key in self.cfg['disabled']
             tag='  ·  内置' if key in EMBEDDED else '  ·  预设' if key=='@logos' else ''
-            self.cards.insert('end',('  禁用    ' if off else '  启用    ')+name+tag)
+            rule=self.cfg['rules'].get(name,{})
+            mode=MODES[rule.get('mode','buy')]
+            self.cards.insert('end',('  禁用    ' if off else '  '+mode+'    ')+name+tag)
             self.cards.itemconfig('end',fg='#84909b' if off else TEAL)
         if self.cards.size():
             idx=min(old[0],self.cards.size()-1)
@@ -383,7 +425,7 @@ class App(tk.Tk):
             if not lo<=val<=hi:raise ValueError(dict(threshold='匹配',interval='刷新',scan='识别',double='双击',cool='买后',count='最多刷新')[k]+f' 范围为 {lo} 到 {hi}')
             d[k]=val
         for k,cb in self.keyvars.items():d[k]=cb.get()
-        if d['start']==d['stop']: raise ValueError('启动和停止键不能相同')
+        if len({d['start'],d['stop'],d['pause_key']})!=3:raise ValueError('启动、停止和暂停键不能相同')
         self.cfg.update(d)
         d['mode']='auto' if self.auto.get() else 'watch'
         return d
@@ -396,8 +438,11 @@ class App(tk.Tk):
         tmp.replace(CONF)
     def reset_rewards(self):
         if self.job or self.pending:return
-        if not messagebox.askyesno('新局清零','开始新对局，清除本局六星选取次数？卡片和保护格保持不变。',parent=self):return
+        if not messagebox.askyesno('新局清零','开始新对局，清除本局统计和六星选取次数？卡片和保护格保持不变。',parent=self):return
         HISTORY.unlink(missing_ok=True)
+        self.live.clear()
+        self.logs.clear()
+        if self.dashboard:self.dashboard.log.delete(0,'end')
         self.say('已清零，只有非目标发光六星每名限选两次')
 
     def advanced(self):
@@ -444,12 +489,16 @@ class App(tk.Tk):
     def mode(self):
         self.launch.config(text='启动自动倒转' if self.auto.get() else '启动只识别')
         self.say(('会核对并补卖第 5 格红发奖励，可在更多设置关闭' if self.special['reward'].get() and self.cfg.get('recover_red') else ('低于 2 金会卖未锁定干员，保留普通六星和黍' if self.special['refill'].get() else '自动模式将按勾选项执行，请核对开关')) if self.auto.get() else '只识别模式，不会移动鼠标')
-    def add(self,img,name,w):
+    def add(self,img,name,w,*,item=False):
+        name=name.strip()[:32]
+        if not name:raise ValueError('请输入有效名称')
+        if item and any(n==name for n,*_ in self.entries()):raise ValueError('请给道具一个独立名称')
         if min(img.shape[:2])<12 or gray(img).std()<7:
             raise ValueError('截图太小或没有明显特征，请重新截取')
         path=uuid.uuid4().hex+'.png'
         (DATA/path).write_bytes(cv.imencode('.png',gray(img))[1].tobytes())
-        self.cfg['items'].append([name[:32],path,w])
+        if item:self.cfg['rules'][name]={'mode':'item'}
+        self.cfg['items'].append([name,path,w])
         self.sync()
     def load_files(self):
         for f in filedialog.askopenfilenames(filetypes=[('卡片截图','*.png *.jpg *.jpeg *.bmp *.webp')]):
@@ -556,29 +605,57 @@ class App(tk.Tk):
             self.say('请切到游戏后按启动键')
             return
         self.stopper.clear()
+        self.paused=False
         self.lock(True)
         self.say('正在自动倒转' if self.auto.get() else '只识别中，命中后停止')
         self.job=threading.Thread(target=self.worker,args=(h,e),daemon=True)
         self.job.start()
+        if self.dashboard:self.dashboard.render()
     def lock(self,busy):
         for w in [*self.controls,self.win,self.launch]:
             w.config(state='disabled' if busy else ('readonly' if isinstance(w,ttk.Combobox) else 'normal'))
     def worker(self,h,e):
-        def trace(message,reset=False):
+        started=time.monotonic()
+        totals=self.live.copy()
+        def event(message):
+            self.bus.put(('log',message))
             with suppress(OSError):
-                with TRACE.open('w' if reset else 'a',encoding='utf8') as f:
+                with TRACE.open('a',encoding='utf8') as f:
                     f.write(time.strftime('%H:%M:%S ')+message+'\n')
+        def trace(message,reset=False):
+            event(message)
+        def publish():
+            actions=e.actions
+            elapsed=time.monotonic()-started+totals.get('elapsed',0)
+            sold=(actions.elite_sold+actions.refill_sold+actions.reward_sold+actions.room_sold) if actions else 0
+            counts={'刷新':e.rolls,'购买':e.confirmed,'出售':sold,'用币':actions.used if actions else 0}
+            data={k:totals.get(k,0)+v for k,v in counts.items()}
+            data.update(board=e.board or totals.get('board',[(False,'待认')]*10),levels=e.levels.copy(),
+                        gold=e.live_gold if e.live_gold is not None else e.gold,elapsed=elapsed,
+                        rpm=round(60*data['刷新']/max(1,elapsed)))
+            self.bus.put(('live',data))
+        e.observe=publish
         e.trace=trace
+        e.events=event
         def show(rolls,hits,score,name):
-            if score==0 and name:self.bus.put(('action',name))
+            if score==0 and name:
+                self.bus.put(('action',name))
+                if not (e.actions and e.actions.tracing):event(name)
             elif e.scores:self.bus.put(('scores',e.scores.copy()))
             money='' if e.gold is None else f'{e.gold} 金  ·  '
             self.bus.put(('stats',f'{money}刷新 {rolls}   购买尝试 {hits}   匹配 {score:.2f}   {name[:10]}'))
+        with suppress(OSError):
+            if TRACE.exists() and TRACE.stat().st_size>512000:TRACE.write_text('',encoding='utf8')
+        event('开始自动倒转' if e.cfg['mode']=='auto' else '开始只识别')
         try:
             with mss.MSS() as s:
                 e.run(Desktop(h,self.cfg['size'],self.stopper,s),show)
-        except Exception as err:self.bus.put(('end',str(err)))
+        except Exception as err:
+            publish()
+            event(str(err))
+            self.bus.put(('end',str(err)))
     def stop(self):
+        self.paused=False
         self.stopper.set()
         if self.after_start is not None:
             self.after_cancel(self.after_start)
@@ -590,6 +667,10 @@ class App(tk.Tk):
             while not self.bus.empty():
                 k,msg=self.bus.get_nowait()
                 if k=='stats':self.stats.config(text=msg)
+                elif k=='log':self.append_log(msg)
+                elif k=='live':
+                    self.live=msg
+                    if self.dashboard:self.dashboard.render()
                 elif k=='scores':self.display_scores(msg)
                 elif k=='action':
                     if msg in ('已补卖红发奖励','本轮未见原位红发奖励，取消补卖'):
@@ -599,10 +680,16 @@ class App(tk.Tk):
                 else:
                     self.lock(False)
                     self.job=None
+                    if msg.startswith(('追卡命中','疑似「')):self.paused=True
+                    if self.paused and msg in ('已停止','已紧急停止','游戏失去焦点，已停止'):
+                        msg=f"已暂停 · 按 {self.cfg['pause_key']} 继续"
                     self.say(msg)
             start,stop=[HOT[v.get()] for v in self.keyvars.values()]
-            pressed={k for k in (start,stop,27) if down(k)}
+            pause=HOT[self.cfg['pause_key']]
+            pressed={k for k in (start,stop,pause,27) if down(k)}
             if stop in pressed or 27 in pressed:self.stop()
+            elif pause not in (start,stop) and pause in pressed-self.keys and not self.grab_current():
+                if self.job or (self.paused and foreground(self.handles.get(self.win.get(),(0,''))[0])):self.pause_resume()
             elif start in pressed-self.keys and not self.job and not self.pending and not self.grab_current():
                 if foreground(self.handles.get(self.win.get(),(0,''))[0]) and not any(down(k) for k in (16,17,18,91,92)):self.start()
             self.keys=pressed

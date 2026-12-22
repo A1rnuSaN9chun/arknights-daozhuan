@@ -367,10 +367,26 @@ def priority_reward(im,excluded=()):
     if lit:return lit[0]
     return None
 
-def target_reward(im,targets,threshold):
+def bench_status(im,locked):
+    seats=ranks(im)
+    golden=idle_elites(im,set(PAIR_SPRITES),seats)
+    labels=[]
+    for i,x in enumerate(SLOTS):
+        text='空 / 待认' if i not in seats else '已占用'
+        if i in golden:text='金'+golden[i]
+        elif i in seats:
+            matches=[(locate(im,key,(x-31,394,62,100))[0],name)
+                     for name,(key,tiers) in PAIR_SPRITES.items() if seats[i] in tiers]
+            score,name=max(matches,default=(0,''))
+            if score>=.72:text=name
+        labels.append((i+1 in locked,text))
+    return labels
+
+def target_reward(im,targets,threshold,order=None):
     """Evaluate every enabled target before consulting any per-match caps."""
     slots=[gray(im[525:716,cx-76:cx+76]) for cx in REWARDS]
     best=(-1,None,None)
+    order=order or {}
     for name,t in targets:
         if name.strip() in MUEL_NAMES:continue
         h,w=t.shape
@@ -390,11 +406,12 @@ def target_reward(im,targets,threshold):
                 for i,slot in enumerate(slots):
                     if part.shape[0]>slot.shape[0] or part.shape[1]>slot.shape[1]:continue
                     score=cv.minMaxLoc(cv.matchTemplate(slot,part,cv.TM_CCOEFF_NORMED))[1]
-                    if score>=minimum and score>best[0]:best=(score,name,i)
+                    if score>=minimum and (order.get(name,50),-score)<(order.get(best[1],100),-best[0]):
+                        best=(score,name,i)
     return best if best[1] is not None else None
 
-def reward_choice(im,targets,threshold,*,priority=True,history=None):
-    target=target_reward(im,targets,threshold)
+def reward_choice(im,targets,threshold,*,priority=True,history=None,order=None):
+    target=target_reward(im,targets,threshold,order)
     if target:return target
     excluded=set()
     if history:
