@@ -4,10 +4,17 @@ import os, time
 import shop
 from vision import *
 from privilege import elevated
-from wallet import wallet_rect,read_gold
+from wallet import wallet_rect,read_gold,shop_price
+from typing import NamedTuple
 
 LOW_GOLD={'诗怀雅','逻各斯','黍'}
 REFILL_GOAL=2
+
+class TripleOffer(NamedTuple):
+    name:str
+    point:tuple
+    pair:tuple
+    price:int
 u=c.windll.user32
 mouse=c.WinDLL('user32',use_last_error=True)
 mouse.SetCursorPos.argtypes=(c.c_int,c.c_int)
@@ -208,7 +215,9 @@ class RoundActions:
                 return
         raise Stop('未确认详情关闭，已暂停')
 
-    def sale(self,slot,reference,name=None,*,red=False,refill=False):
+    def sale(self,slot,reference,name=None,*,red=False,refill=False,room=None):
+        ordinary=refill or (room is not None and not name)
+        if room is not None and slot in room.pair:raise Stop('禁止卖出三连所需的对子')
         if slot in self.locked:
             self.note(f'第 {slot+1} 格受保护，已保留')
             return
@@ -221,7 +230,10 @@ class RoundActions:
         d=self.d
         before=shop.ranks(reference)
         if slot not in before:raise Stop('未确认整备位，未出售')
-        a=self.screen()
+        if room is not None:
+            a=self.verify_offer(room,full=True)
+            if shop.ranks(a)!=before:raise Stop('腾位前整备区变化，未出售')
+        else:a=self.screen()
         if refill and self.e.cfg.get('equip') and shop.coins(a):
             self.note('检测到新币，取消普通出售')
             return False
@@ -230,7 +242,7 @@ class RoundActions:
             return
         if slot not in shop.ranks(a) or shop.compare_slots(reference,a,slot)<.56:
             raise Stop('整备位发生变化，未出售')
-        if refill and (shop.ranks(a)[slot]!=before[slot] or slot not in shop.refill_slots(a,self.locked)):
+        if ordinary and (shop.ranks(a)[slot]!=before[slot] or slot not in shop.refill_slots(a,self.locked)):
             raise Stop('补金候选发生变化，未出售')
         if red and not shop.red_reward(a,shop.SLOTS[slot]):raise Stop('未确认红发奖励，已保留')
         def select(y):
@@ -274,14 +286,18 @@ class RoundActions:
                         if not name and not shop.same_selected_unit(reference,check,slot,second):continue
                         if red and not shop.red_reward(check,second[0]):
                             raise Stop('选中干员与红发奖励不符，未卖出')
-                        if refill:
+                        if ordinary:
                             if not all(shop.refill_allowed(v,before[slot]) for v in (detail,check)):
                                 self.note(f'第 {slot+1} 格疑似黍、逻各斯或名字不清，跳过')
                                 self.close_refill_detail(slot,reference)
                                 return False
+                            if room is not None and any(shop.panel_matches(v,room.name) for v in (detail,check)):
+                                raise Stop('选中的是三连所需干员，已取消出售')
                         elif not name and any(shop.panel_matches(check,n) for n,_ in self.e.targets):
                             raise Stop('奖励详情疑似目标干员，保留并暂停')
                         if slot in self.locked:raise Stop('保护格禁止出售')
+                        if room is not None and (shop.free_cards(check) or not shop.same_selected_unit(reference,check,slot,second)):
+                            raise Stop('腾位时画面变化，未出售')
                         self.note(f'已核对第 {slot+1} 格，点击出售')
                         d.click(self.point(*second))
                         d.wait(.26)
@@ -296,6 +312,10 @@ class RoundActions:
                                 clear+=1
                             else:clear=0
                             if clear>=2:
+                                if room is not None:
+                                    if name:self.elite_sold+=1
+                                    self.note(f'已腾出第 {slot+1} 格，复核 {room.name} 第三张')
+                                    return True
                                 if refill:
                                     self.refill_sold+=1
                                     self.note(f'补金已售第 {slot+1} 格，核对到账')
@@ -313,6 +333,78 @@ class RoundActions:
                 select(445)
             d.wait(.06)
         raise Stop(reason+'，未卖出')
+
+    def offer_frame(self):
+        raw=self.d.snap((0,0,self.w,self.h))
+        view=cv.resize(raw,(shop.W,shop.H),interpolation=cv.INTER_AREA)
+        if shop.free_cards(view) or not shop.refresh_visible(view) or not yellow(cut(raw,self.e.button)):
+            raise Stop('三连腾位时商店已变化，暂停')
+        cash=read_gold(cut(raw,wallet_rect(self.w,self.h)))
+        if cash is None:raise Stop('未读清三连预算，暂停')
+        return view,cut(raw,self.e.area),cash
+
+    def matching_offer(self,view,row,cash,name,pair,skip=()):
+        score,_,_,point=self.e.find(row,cash,skip,only=name)
+        if score<max(.90,self.e.limit):return None
+        price=shop_price(view,round(point[0]*shop.W/self.w))
+        if price is None:return None
+        return TripleOffer(name,point,pair,price)
+
+    def verify_offer(self,offer,*,full):
+        view,row,cash=self.offer_frame()
+        seats=shop.ranks(view)
+        pair=shop.ordinary_pair(view,offer.name,seats)
+        if len(seats)!=len(shop.SLOTS)-int(not full) or pair!=offer.pair:
+            raise Stop('整备区或对子已变化，停止三连腾位')
+        match=self.matching_offer(view,row,cash,offer.name,pair)
+        if (not match or match.price!=offer.price or cash+int(full)<offer.price or
+                max(abs(a-b) for a,b in zip(match.point,offer.point))>5):
+            raise Stop('第三张位置、价格或余额变化，停止三连腾位')
+        return view
+
+    def make_room(self,skip):
+        """A paid third copy is the only reason to free one extra slot."""
+        view,row,cash=self.offer_frame()
+        seats=shop.ranks(view)
+        if len(seats)!=len(shop.SLOTS):return None
+        # Search all enabled offers, even when a different target scores higher.
+        for name,_ in self.e.candidates(cash):
+            pair=shop.ordinary_pair(view,name,seats)
+            if not pair:continue
+            offer=self.matching_offer(view,row,cash,name,pair,skip)
+            if offer and cash+1>=offer.price:break
+        else:
+            self.note('满员，未确认可买的第三张，不腾位')
+            return None
+        self.d.wait(.085)
+        check=self.verify_offer(offer,full=True)
+        if shop.ranks(check)!=seats:raise Stop('整备区未稳定，未腾位')
+        locked=self.locked|set(pair)
+        enabled={n.strip() for n,_ in self.e.targets}
+        candidates=[]
+        first=shop.idle_elites(view,set(shop.PAIR_SPRITES),seats)
+        second=shop.idle_elites(check,set(shop.PAIR_SPRITES),seats)
+        if self.e.cfg.get('sell_elite'):
+            for hero in ('逻各斯','黍','诗怀雅','锏','雪猎'):
+                if hero not in enabled:continue
+                candidates.extend((i,hero) for i in first if i not in locked and first[i]==second.get(i)==hero)
+        locked.update(first)
+        locked.update(second)
+        stable=shop.refill_slots(view,locked)
+        candidates.extend((i,None) for i in shop.refill_slots(check,locked) if i in stable)
+        self.note(f'满员，确认 {name} 第三张，售价 {offer.price} 金，只腾一格')
+        for i,hero in candidates:
+            if self.sale(i,check,hero,room=offer):
+                for _ in range(16):
+                    self.d.wait(.08)
+                    amount=self.cash()
+                    if amount is not None and amount>cash:break
+                else:raise Stop('腾位后未确认到账，暂停，不再卖人')
+                after=self.verify_offer(offer,full=False)
+                if i in shop.ranks(after):raise Stop('未确认原位已空，暂停')
+                self.recent=(name,after)
+                return offer
+        raise Stop('可三连，但没有能安全出售的干员，未继续刷新')
 
     def refill(self,current,amount):
         """Only proceed to a second sale after the first one has paid out."""
@@ -411,6 +503,9 @@ class RoundActions:
         if inspect_only:return False
         occupied=shop.ranks(current)
         if not occupied:return False
+        if self.e.cfg.get('make_room') and len(occupied)==len(shop.SLOTS):
+            # Let the paid-shop check decide which pair must be preserved.
+            return False
         if self.pending_red:
             # One-time recovery is tied to the confirmed portrait AND fifth bench slot.
             if 4 not in self.locked and 4 in occupied and shop.red_reward(current,shop.SLOTS[4]):
@@ -678,7 +773,7 @@ class Engine:
             if self.gold is None:raise Stop('金币识别失败，已停。请用识别预览核对右下角余额')
         return self.gold
 
-    def find(self,bgr,gold=None,skip=()):
+    def find(self,bgr,gold=None,skip=(),*,only=None):
         crop=resize(gray(bgr),self.scale)
         for px,py in skip:
             x=round((px-self.area[0]-self.cfg['dx'])*self.scale)
@@ -687,6 +782,7 @@ class Engine:
         results=[]
         self.scores={}
         for n,t in self.candidates(gold):
+            if only is not None and n!=only:continue
             raw=match(crop,[(n,t)])
             h,w=t.shape
             if h>=50 and .6*h<w<.98*h:
@@ -699,6 +795,7 @@ class Engine:
                     raw=(score,n,(x-left,y-top,w,h))
             self.scores[n]=round(raw[0],3)
             results.append(raw)
+        if not results:return -1,None,None,None
         score,name,rect=max(results,key=lambda result:result[0])
         x,y,w,h=[round(i/self.scale) for i in rect]
         x+=self.area[0]
@@ -716,7 +813,7 @@ class Engine:
         def progress(msg):
             show(rolls,hits,0,msg)
         refill=c['mode']=='auto' and c.get('refill',False)
-        actions=RoundActions(self,device,progress) if c['mode']=='auto' and any(c.get(k) for k in ('reward','equip','sell_elite','refill')) else None
+        actions=RoundActions(self,device,progress) if c['mode']=='auto' and any(c.get(k) for k in ('reward','equip','sell_elite','refill','make_room')) else None
         next_view=0
         start=time.monotonic()
         while True:
@@ -772,21 +869,48 @@ class Engine:
                 continue
             score,name,box,p=self.find(device.snap(self.area),balance,skip)
             show(rolls,hits,score,name if score>=self.limit else '')
+            offer=None
+            if score>=self.limit and actions and c.get('make_room'):
+                view=actions.screen()
+                if shop.free_cards(view):next_view=0;continue
+                if len(shop.ranks(view))==len(shop.SLOTS):
+                    actions.tracing=True
+                    try:offer=actions.make_room(skip)
+                    finally:actions.tracing=False
+                    if offer:
+                        name,p=offer.name,offer.point
+                        balance=self.balance(device)
+                    else:
+                        score=-1
+                        skip.clear()
             if score>=self.limit:
                 device.wait(.018)
-                if self.balance(device)!=balance:continue
-                s2,n2,_,p2=self.find(device.snap(self.area),balance,skip)
+                if self.balance(device)!=balance:
+                    if offer:raise Stop('腾位后余额变化，暂停购买')
+                    continue
+                s2,n2,_,p2=self.find(device.snap(self.area),balance,skip,only=offer.name if offer else None)
+                if offer and (s2<max(.90,self.limit) or n2!=name or max(abs(a-b) for a,b in zip(p,p2))>5):
+                    raise Stop('腾位后未确认第三张，已暂停')
                 if s2<self.limit or name!=n2 or max(abs(a-b) for a,b in zip(p,p2))>max(5,box[2]*.08):
                     continue
                 if c['mode']=='watch': raise Stop(f'识别到 {name}  {s2:.2f}，未点击')
-                if not yellow(device.snap(self.button)): continue
+                if not yellow(device.snap(self.button)):
+                    if offer:raise Stop('腾位后商店不可用，已暂停')
+                    continue
                 if actions:
-                    previous=actions.screen()
+                    previous=actions.verify_offer(offer,full=False) if offer else actions.screen()
                     if shop.free_cards(previous):next_view=0;continue
                     actions.recent=(name,previous)
-                if self.wallet and read_gold(device.snap(self.wallet))!=balance:continue
+                if self.wallet and read_gold(device.snap(self.wallet))!=balance:
+                    if offer:raise Stop('腾位后余额未稳定，暂停购买')
+                    continue
                 device.click(p2)
                 device.wait(c['double']/1000)
+                if offer and shop.free_cards(actions.screen()):
+                    hits+=1
+                    skip.clear()
+                    next_view=0
+                    continue
                 if self.wallet and name.strip() not in LOW_GOLD:
                     current=read_gold(device.snap(self.wallet))
                     if current is None or current<=5:
@@ -797,6 +921,13 @@ class Engine:
                 hits+=1
                 show(rolls,hits,s2,name)
                 device.wait(c['cool']/1000)
+                if offer:
+                    for _ in range(30):
+                        if shop.free_cards(actions.screen()):break
+                        device.wait(.075)
+                    else:raise Stop('腾位购买后未确认三连，暂停，不再卖人')
+                    skip.clear()
+                    continue
                 if actions:
                     # Move the cursor off the purchased card to remove its hover highlight.
                     device.move(self.point)

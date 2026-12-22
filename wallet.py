@@ -34,6 +34,23 @@ def references():
     data=Path(__file__).with_name('digits.png').read_bytes()
     return cv.imdecode(np.frombuffer(data,np.uint8),0).reshape(10,24,18).astype(np.float32)/255
 
+def shop_price(view,x):
+    """Read a paid offer on the normalized board, including dimmed prices."""
+    badge=min((344,489,635,781,926,1072),key=lambda b:abs(b-34-x))
+    if abs(badge-34-x)>60:return None
+    crop=view[538:556,badge-8:badge+9,1]
+    if crop.shape!=(18,17) or np.ptp(crop)<75:return None
+    mask=cv.threshold(crop,0,255,cv.THRESH_BINARY+cv.THRESH_OTSU)[1]
+    _,labels,stats,_=cv.connectedComponentsWithStats(mask)
+    for i,(u,v,w,h,n) in enumerate(stats[1:],1):
+        if not (1<=v<=4 and 10<=h<=14 and 4<=w<=12 and n>=22 and abs(u+w/2-8)<3):continue
+        digit=(labels[v:v+h,u:u+w]==i).astype(np.float32)
+        glyph=cv.resize(digit,(18,24),interpolation=cv.INTER_LINEAR)
+        diff=np.mean(np.abs(references()-glyph),axis=(1,2))
+        first,other=np.argsort(diff)[:2]
+        if 1<=first<=4 and diff[first]<.215 and diff[other]-diff[first]>.045:return int(first)
+    return None
+
 def read_gold(image):
     total=0
     parts=glyphs(image)

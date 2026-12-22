@@ -167,6 +167,42 @@ def idle_elites(im,enabled,occupied):
                 result[i]='雪猎'
     return result
 
+# Atlas rank IDs describe the badge artwork, not the numerical rarity.
+PAIR_SPRITES={
+    '逻各斯':('logos_unit',(3,)), '黍':('shu_unit',(1,4)),
+    '锏':('jian',(3,)), '诗怀雅':('swire',(2,)), '雪猎':('snow',(0,)),
+}
+
+def ordinary_pair(im,name,seats):
+    """Return a stable pair identity. Only nonnegative IDs are reserve slots."""
+    if name not in PAIR_SPRITES:return None
+    key,tiers=PAIR_SPRITES[name]
+    promoted=elites(im)|idle_elites(im,{name},seats).keys()
+    found=[]
+    for i,x in enumerate(SLOTS):
+        if seats.get(i) not in tiers or i in promoted or golden_chest(im,x):continue
+        score,(cx,cy)=locate(im,key,(x-31,394,62,100))
+        if score>=.78 and abs(cx-x)<=9 and abs(cy-440)<=10:found.append(i)
+    if len(found)>=2:return tuple(found) if len(found)==2 else None
+    # A deployed copy may complete the pair. Require a matching badge as
+    # well as the sprite. Never turn a field coordinate into a click target.
+    field=gray(im[115:380,360:1110])
+    candidates=[]
+    for scale in (.80,.84,.88,.92,.96):
+        tpl=cv.resize(atlas()[key],None,fx=scale,fy=scale,interpolation=cv.INTER_AREA)
+        scores=cv.matchTemplate(field,tpl,cv.TM_CCOEFF_NORMED)
+        for y,x in zip(*np.where(scores>=.82)):
+            cx,cy=int(x)+360+tpl.shape[1]//2,int(y)+115+tpl.shape[0]//2
+            if any(abs(cx-u)<33 and abs(cy-v)<33 for u,v in candidates):continue
+            area=(cx-43,cy-54,39,39)
+            if max(locate(im,'rank'+str(t),area)[0] for t in tiers)<.74:continue
+            if locate(im,'infinity',(cx-18,cy-54,40,39))[0]>.72:continue
+            b,g,r=cv.split(im[cy-20:cy+26,cx-18:cx+18])
+            if np.mean((r>231)&(g>166)&(b<212)&(r.astype(int)-b>44))>.06:continue
+            candidates.append((cx,cy))
+    if len(found)+len(candidates)!=2:return None
+    return tuple(found+sorted(-1-round(cx/20)-100*round(cy/20) for cx,cy in candidates))
+
 def holding_coin(im):
     return locate(im,'asset',(6,189,113,48))[0]>.68
 

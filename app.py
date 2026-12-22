@@ -11,7 +11,7 @@ PROFILE=PACK/'profile.json'
 OFFLINE=PROFILE.is_file()
 PERSONAL=json.loads(PROFILE.read_text(encoding='utf8')) if OFFLINE else {}
 EMBEDDED={f for _,f,_ in PERSONAL.get('items',[])}
-DATA=(Path(os.environ.get('LOCALAPPDATA') or Path.home()/'AppData'/'Local')/'卫戍倒转助手'/'离线版2.1') if OFFLINE else ROOT/'设置'
+DATA=(Path(os.environ.get('LOCALAPPDATA') or Path.home()/'AppData'/'Local')/'卫戍倒转助手'/'离线版2.2') if OFFLINE else ROOT/'设置'
 TRACE=DATA/'最近运行.txt'
 HISTORY=DATA/'本局六星.json'
 CONF=DATA/'配置.json'
@@ -23,7 +23,7 @@ MUTED='#586f80'
 WHITE='#ffffff'
 HOT={**{chr(k):k for k in range(65,91)},**{'F'+str(n):111+n for n in range(1,13)},'Space':32}
 BASE=dict(title='明日方舟',point=None,area=None,size=None,items=[],builtin=True,start='E',stop='Space',
-          disabled=[],gold_rule=True,refill=False,protected_slots=[1,2,3],
+          disabled=[],gold_rule=True,refill=False,make_room=False,protected_slots=[1,2,3],
           interval=150,scan=80,double=65,cool=301,threshold=85,dx=0,dy=0,count=100,seconds=60)
 
 def label(p,s,sz=10,color=NAVY,bold=False,**opts):
@@ -129,7 +129,7 @@ class Viewer(tk.Toplevel):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title('卫戍倒转助手 2.1 · 个人离线版' if OFFLINE else '卫戍倒转助手 2.1')
+        self.title('卫戍倒转助手 2.2 · 个人离线版' if OFFLINE else '卫戍倒转助手 2.2')
         dpi=self.winfo_fpixels('1i')
         if self.winfo_screenheight()<925:
             self.tk.call('tk','scaling',min(dpi/72,1.30))
@@ -415,6 +415,8 @@ class App(tk.Tk):
         label(win,'断电补金保留普通六星和黍，精锐按开关处理',9,MUTED).pack(anchor='w')
         label(win,'三连优先选已启用目标，次数不限',9,MUTED).pack(anchor='w')
         label(win,'没目标再拿缪尔赛思出售，其他发光六星每名限两次',9,MUTED).pack(anchor='w')
+        room=tk.BooleanVar(value=self.cfg.get('make_room',False))
+        tk.Checkbutton(win,text='满员时仅为商店第三张腾一格，卖后再买',variable=room,bg=WHITE).pack(anchor='w')
         recover=tk.BooleanVar(value=self.cfg.get('recover_red',False))
         tk.Checkbutton(win,text='仅本次补卖第 5 格红发奖励',variable=recover,bg=WHITE).pack(anchor='w')
         vs={}
@@ -431,7 +433,7 @@ class App(tk.Tk):
             except ValueError:
                 messagebox.showerror('检查参数','偏移 ±300，时限 1 到 600 秒',parent=win)
                 return
-            self.cfg.update(d,recover_red=recover.get(),protected_slots=[i for i,v in locks.items() if v.get()])
+            self.cfg.update(d,make_room=room.get(),recover_red=recover.get(),protected_slots=[i for i,v in locks.items() if v.get()])
             self.save()
             win.destroy()
         def show_trace():

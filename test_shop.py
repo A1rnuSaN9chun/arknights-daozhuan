@@ -86,6 +86,71 @@ class Multiple(unittest.TestCase):
             a.sale(slot,None,red=True)
             a.sale(slot,None,refill=True)
         self.assertFalse(self.d.points)
+    def test_full_without_third_never_sells(self):
+        self.e.cfg.update(make_room=True,sell_elite=True)
+        a=RoundActions(self.e,self.d,lambda s:None)
+        a.initial_scan=False
+        seats=dict.fromkeys(range(10),3)
+        with patch('shop.ranks',return_value=seats),patch('shop.ordinary_pair',return_value=None), \
+             patch.object(a,'offer_frame',return_value=(None,None,8)),patch.object(a,'sale') as sale:
+            self.assertFalse(a.reserve_cleanup(None))
+            self.assertIsNone(a.make_room([]))
+            sale.assert_not_called()
+    def test_only_two_normal_copies_count(self):
+        view=np.zeros((718,1277,3),np.uint8)
+        sprite=shop.atlas()['logos_unit']
+        for i in (3,9):
+            x=shop.SLOTS[i]
+            view[406:474,x-19:x+19]=sprite[:,:,None]
+        self.assertEqual(shop.ordinary_pair(view,'逻各斯',{3:3,9:3}),(3,9))
+        self.assertIsNone(shop.ordinary_pair(view,'逻各斯',{3:3,9:2}))
+        with patch('shop.idle_elites',return_value={9:'逻各斯'}):
+            self.assertIsNone(shop.ordinary_pair(view,'逻各斯',{3:3,9:3}))
+    def test_full_room_excludes_pair_locks_and_ordinary_sixes(self):
+        self.e.targets=[('黍',self.t),('诗怀雅',self.t)]
+        a=RoundActions(self.e,self.d,lambda s:None)
+        a.cash=lambda:4
+        full=dict.fromkeys(range(10),3)
+        full.update({0:2,3:2,6:2,8:0})
+        offer=TripleOffer('诗怀雅',(200,400),(3,6),3)
+        def sale(slot,view,name,room):
+            self.assertEqual(slot,8)
+            self.assertEqual(room,offer)
+            return True
+        def pair(view,name,seats):
+            return (3,6) if name=='诗怀雅' else None
+        def choices(view,locked):
+            self.assertTrue({0,1,2,3,6}<=locked)
+            return [8]
+        with patch.object(a,'offer_frame',return_value=(None,None,3)), \
+             patch('shop.ranks',side_effect=[full,full,{i:r for i,r in full.items() if i!=8}]), \
+             patch('shop.ordinary_pair',side_effect=pair),patch('shop.idle_elites',return_value={}), \
+             patch('shop.refill_slots',side_effect=choices),patch.object(a,'matching_offer',return_value=offer), \
+             patch.object(a,'verify_offer',return_value=None),patch.object(a,'sale',side_effect=sale) as sold:
+            self.assertEqual(a.make_room([]),offer)
+            self.assertEqual(sold.call_count,1)
+        with self.assertRaisesRegex(Stop,'对子'):a.sale(3,None,room=offer)
+    def test_room_requires_full_bench_and_enough_cash(self):
+        self.e.targets=[('逻各斯',self.t)]
+        a=RoundActions(self.e,self.d,lambda s:None)
+        offer=TripleOffer('逻各斯',(200,400),(3,6),4)
+        for count,cash in ((9,7),(10,2)):
+            with patch.object(a,'offer_frame',return_value=(None,None,cash)), \
+                 patch('shop.ranks',return_value=dict.fromkeys(range(count),3)), \
+                 patch('shop.ordinary_pair',return_value=(3,6)), \
+                 patch.object(a,'matching_offer',return_value=offer),patch.object(a,'sale') as sale:
+                self.assertIsNone(a.make_room([]))
+                sale.assert_not_called()
+    def test_room_rechecks_pair_and_card_position(self):
+        a=RoundActions(self.e,self.d,lambda s:None)
+        offer=TripleOffer('逻各斯',(200,400),(3,6),4)
+        with patch.object(a,'offer_frame',return_value=(None,None,4)), \
+             patch('shop.ranks',return_value=dict.fromkeys(range(10),3)), \
+             patch('shop.ordinary_pair',side_effect=[None,(3,6)]), \
+             patch.object(a,'matching_offer',return_value=offer._replace(point=(310,400))):
+            with self.assertRaisesRegex(Stop,'对子'):a.verify_offer(offer,full=True)
+            with self.assertRaisesRegex(Stop,'第三张位置'):a.verify_offer(offer,full=True)
+        self.assertFalse(self.d.points)
     def test_refill_breakpoint(self):
         self.assertEqual(REFILL_GOAL,2)
         for start,income,want in [(0,1,2),(1,1,1),(2,1,0),(0,3,1)]:
