@@ -211,6 +211,43 @@ class Multiple(unittest.TestCase):
     def test_muel_never_bought_in_paid_shop(self):
         self.e.targets=[(shop.MUEL,self.t),('缪尔塞斯',self.t),('黍',self.t)]
         self.assertEqual([n for n,_ in self.e.candidates(12)],['黍'])
+    def test_enabled_target_beats_muel_even_after_two_glowing_picks(self):
+        panel=np.zeros((718,1277,3),np.uint8)
+        card=np.random.default_rng(12).integers(0,255,(106,84),np.uint8)
+        enlarged=cv.resize(card,None,fx=1.667,fy=1.667)
+        panel[534:534+len(enlarged),968:1108]=enlarged[:,:,None]
+        panel[623:687,976:1100]=(180,241,255)
+        def paste(key,x,y):
+            t=shop.atlas()[key]
+            panel[y:y+t.shape[0],x:x+t.shape[1]]=t[:,:,None]
+        for x in shop.REWARDS:
+            paste('zero',x+24,534)
+            paste('six_badge',x-60,545)
+        paste('muelsyse_face',889,562)
+        key=shop.reward_key(panel,2,{})
+        self.assertIsNotNone(key)
+        history={key:2}
+        self.assertEqual(shop.reward_choice(panel,[],.9,history=history)[1:],(shop.MUEL,1))
+        for name in ('逻各斯','黍','锏'):
+            targets=[('雪猎',255-card),(name,card)]
+            self.assertEqual(shop.reward_choice(panel,targets,.9,history=history)[1:],(name,2))
+        self.assertEqual(history,{key:2})
+    def test_target_starts_next_reward_without_counting_or_selling(self):
+        first=np.zeros((718,1277,3),np.uint8)
+        second=first.copy()
+        self.e.targets=[('逻各斯',self.t)]
+        self.e.save_history=unittest.mock.Mock()
+        action=RoundActions(self.e,self.d,lambda s:None)
+        action.screen=lambda:second if self.d.points else first
+        with patch('shop.free_cards',return_value=True), \
+             patch('shop.reward_choice',return_value=(.99,'逻各斯',1)), \
+             patch('shop.new_reward_row',side_effect=lambda before,after:after is second), \
+             patch.object(action,'sale') as sale:
+            action.reward(first)
+        self.assertEqual(self.d.points,[action.point(shop.REWARDS[1],614)])
+        self.assertFalse(self.e.reward_history)
+        self.e.save_history.assert_not_called()
+        sale.assert_not_called()
     def test_glowing_six_and_muel_priority(self):
         panel=np.zeros((718,1277,3),np.uint8)
         def paste(key,x,y):

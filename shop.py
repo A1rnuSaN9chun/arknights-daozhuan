@@ -331,28 +331,41 @@ def priority_reward(im,excluded=()):
     if lit:return lit[0]
     return None
 
+def target_reward(im,targets,threshold):
+    """Evaluate every enabled target before consulting any per-match caps."""
+    slots=[gray(im[525:716,cx-76:cx+76]) for cx in REWARDS]
+    best=(-1,None,None)
+    for name,t in targets:
+        if name.strip() in MUEL_NAMES:continue
+        h,w=t.shape
+        # Ignore prices and badges. On full cards the gold glow can wash
+        # out the entire lower half, so also check the unobscured portrait.
+        regions=[]
+        if h>=50 and w>=28:
+            regions.append((t[int(.182*h):int(.87*h),int(.08*w):int(.95*w)],min(.91,threshold)))
+        if h>=80 and .60*h<w<.98*h:
+            regions.append((t[int(.19*h):int(.48*h),int(.40*w):int(.94*w)],max(.90,min(.94,threshold))))
+        elif h>=20 and w>=20:
+            regions.append((t,max(.90,threshold)))
+        for roi,minimum in regions:
+            if roi.std()<7:continue
+            for scale in (1.667,1.615,1.715):
+                part=cv.resize(roi,None,fx=scale,fy=scale)
+                for i,slot in enumerate(slots):
+                    if part.shape[0]>slot.shape[0] or part.shape[1]>slot.shape[1]:continue
+                    score=cv.minMaxLoc(cv.matchTemplate(slot,part,cv.TM_CCOEFF_NORMED))[1]
+                    if score>=minimum and score>best[0]:best=(score,name,i)
+    return best if best[1] is not None else None
+
 def reward_choice(im,targets,threshold,*,priority=True,history=None):
+    target=target_reward(im,targets,threshold)
+    if target:return target
     excluded=set()
     if history:
         excluded={i for i in range(3) if history.get(reward_key(im,i,history),0)>=2}
     if priority:
         chosen=priority_reward(im,excluded)
         if chosen:return chosen
-    best=(-1,None,None)
-    for name,t in targets:
-        if name.strip() in MUEL_NAMES:continue
-        h,w=t.shape
-        if h<50 or w<28:continue
-        roi=t[int(.182*h):int(.87*h),int(.08*w):int(.95*w)]
-        for i,cx in enumerate(REWARDS):
-            if i in excluded:continue
-            slot=gray(im[525:716,cx-76:cx+76])
-            for scale in (1.667,1.615,1.715):
-                part=cv.resize(roi,None,fx=scale,fy=scale)
-                if part.shape[0]>slot.shape[0] or part.shape[1]>slot.shape[1]:continue
-                score=cv.minMaxLoc(cv.matchTemplate(slot,part,cv.TM_CCOEFF_NORMED))[1]
-                if score>best[0]:best=(score,name,i)
-    if best[0]>=min(.91,threshold):return best
     return (-1,None,next((i for i in range(3) if i not in excluded),None))
 
 def compare_slots(before,after,slot):

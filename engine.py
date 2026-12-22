@@ -496,12 +496,14 @@ class RoundActions:
         for _ in range(36):
             after=self.screen()
             elite.update(shop.elites(after))
-            if name==shop.OWNED and shop.free_cards(after) and shop.new_reward_row(check,after):
+            if name and name!=shop.MUEL and shop.free_cards(after) and shop.new_reward_row(check,after):
                 consecutive+=1
                 if consecutive>=2:
-                    self.history[key]=2
-                    if hasattr(self.e,'save_history'):self.e.save_history(self.history)
-                    self.note('触发下一轮三连，该六星后续跳过')
+                    if name==shop.OWNED:
+                        self.history[key]=2
+                        if hasattr(self.e,'save_history'):self.e.save_history(self.history)
+                        self.note('触发下一轮三连，该非目标六星后续跳过')
+                    else:self.note(f'已领目标 {name}，继续下一轮三连')
                     self.recent=None
                     return
             else:consecutive=0

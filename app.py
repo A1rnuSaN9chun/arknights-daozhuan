@@ -11,7 +11,7 @@ PROFILE=PACK/'profile.json'
 OFFLINE=PROFILE.is_file()
 PERSONAL=json.loads(PROFILE.read_text(encoding='utf8')) if OFFLINE else {}
 EMBEDDED={f for _,f,_ in PERSONAL.get('items',[])}
-DATA=(Path(os.environ.get('LOCALAPPDATA') or Path.home()/'AppData'/'Local')/'卫戍倒转助手'/'离线版2.0') if OFFLINE else ROOT/'设置'
+DATA=(Path(os.environ.get('LOCALAPPDATA') or Path.home()/'AppData'/'Local')/'卫戍倒转助手'/'离线版2.1') if OFFLINE else ROOT/'设置'
 TRACE=DATA/'最近运行.txt'
 HISTORY=DATA/'本局六星.json'
 CONF=DATA/'配置.json'
@@ -129,7 +129,7 @@ class Viewer(tk.Toplevel):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title('卫戍倒转助手 2.0 · 个人离线版' if OFFLINE else '卫戍倒转助手 2.0')
+        self.title('卫戍倒转助手 2.1 · 个人离线版' if OFFLINE else '卫戍倒转助手 2.1')
         dpi=self.winfo_fpixels('1i')
         if self.winfo_screenheight()<925:
             self.tk.call('tk','scaling',min(dpi/72,1.30))
@@ -398,7 +398,7 @@ class App(tk.Tk):
         if self.job or self.pending:return
         if not messagebox.askyesno('新局清零','开始新对局，清除本局六星选取次数？卡片和保护格保持不变。',parent=self):return
         HISTORY.unlink(missing_ok=True)
-        self.say('已清零，新对局每名发光六星最多选两次')
+        self.say('已清零，只有非目标发光六星每名限选两次')
 
     def advanced(self):
         win=tk.Toplevel(self)
@@ -413,7 +413,8 @@ class App(tk.Tk):
                 locks[pos]=tk.BooleanVar(value=pos in self.cfg['protected_slots'])
                 tk.Checkbutton(r,text=str(pos),width=4,variable=locks[pos],bg=WHITE).pack(side='left')
         label(win,'断电补金保留普通六星和黍，精锐按开关处理',9,MUTED).pack(anchor='w')
-        label(win,'免费三连先拿缪尔赛思出售，再留发光六星，每名最多两次',9,MUTED).pack(anchor='w')
+        label(win,'三连优先选已启用目标，次数不限',9,MUTED).pack(anchor='w')
+        label(win,'没目标再拿缪尔赛思出售，其他发光六星每名限两次',9,MUTED).pack(anchor='w')
         recover=tk.BooleanVar(value=self.cfg.get('recover_red',False))
         tk.Checkbutton(win,text='仅本次补卖第 5 格红发奖励',variable=recover,bg=WHITE).pack(anchor='w')
         vs={}
