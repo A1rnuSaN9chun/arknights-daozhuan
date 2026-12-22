@@ -1,0 +1,17 @@
+.venv/
+.check/
+__pycache__/
+build/
+dist/
+*.spec
+*.exe
+设置/
+personal/
+build_offline.py
+配置.json
+本局六星.json
+最近运行.txt
+*.log
+*.mp4
+*.jpg
+.env*
